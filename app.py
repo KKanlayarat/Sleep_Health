@@ -3,7 +3,8 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
-import joblib
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.preprocessing import LabelEncoder
 
 # ตั้งค่าหน้าเว็บ Dashboard
 st.set_page_config(
@@ -17,7 +18,7 @@ st.set_page_config(
 st.title("🌙 Dashboard: วิเคราะห์พฤติกรรม ความเครียด การนอน และภาระโรคในไทย")
 st.caption("Mini Project 1 | เปรียบเทียบข้อมูลสังเคราะห์ (Kaggle, n=374) กับข้อมูลจริงของประเทศไทย (อสม., n=134,149 & รายงาน BOD พ.ศ. 2565)")
 
-# โหลดข้อมูลและโมเดล
+# โหลดข้อมูล
 @st.cache_data
 def load_sleep_data():
     df = pd.read_csv('Sleep_health_and_lifestyle_dataset.csv')
@@ -33,16 +34,37 @@ def load_vhv_data():
     except FileNotFoundError:
         return None
 
+# เทรนโมเดลสดและแคชไว้ (แก้ปัญหาเวอร์ชัน scikit-learn ไม่ตรงกันเมื่อโหลด .pkl)
 @st.cache_resource
-def load_model():
-    try:
-        return joblib.load('sleep_model.pkl')
-    except FileNotFoundError:
-        return None
+def load_model(df):
+    df_m = df.copy()
+    def group_sleep_quality(q):
+        if q <= 6:
+            return 'Low (<=6)'
+        elif q <= 8:
+            return 'Good (7-8)'
+        else:
+            return 'Excellent (9)'
+    df_m['Sleep_Quality_Group'] = df_m['Quality of Sleep'].apply(group_sleep_quality)
+    features = [
+        'Gender', 'Age', 'Occupation', 'Sleep Duration',
+        'Physical Activity Level', 'Stress Level', 'BMI Category',
+        'Systolic', 'Diastolic', 'Heart Rate', 'Daily Steps'
+    ]
+    X = df_m[features].copy()
+    y = df_m['Sleep_Quality_Group']
+    encoders = {}
+    for col in ['Gender', 'Occupation', 'BMI Category']:
+        le = LabelEncoder()
+        X[col] = le.fit_transform(X[col])
+        encoders[col] = le
+    rf_model = RandomForestClassifier(n_estimators=100, random_state=42)
+    rf_model.fit(X, y)
+    return {'model': rf_model, 'encoders': encoders, 'features': features}
 
 df_sleep = load_sleep_data()
 df_vhv = load_vhv_data()
-model_bundle = load_model()
+model_bundle = load_model(df_sleep)
 
 # --- ข้อมูลสรุปจาก รายงานภาระโรคและการบาดเจ็บของประชากรไทย พ.ศ. 2565 (BOD 2022) ---
 df_bod_le = pd.DataFrame({
@@ -200,58 +222,55 @@ with tab2:
 
 with tab3:
     st.subheader("🤖 ทดลองพยากรณ์ระดับคุณภาพการนอนของคุณ")
-    if model_bundle is None:
-        st.warning("ไม่พบไฟล์ `sleep_model.pkl` กรุณารัน Google Colab (`Sleep_Health_Thailand_MiniProject.ipynb`) เพื่อสร้างไฟล์โมเดลแล้วนำมาวางไว้ในโฟลเดอร์เดียวกัน")
-    else:
-        model = model_bundle['model']
-        encoders = model_bundle['encoders']
-        with st.form("prediction_form"):
-            p1, p2, p3 = st.columns(3)
-            gender = p1.selectbox("เพศ", ['Male', 'Female'])
-            age = p2.number_input("อายุ (ปี)", 18, 80, 28)
-            occupation = p3.selectbox("อาชีพ", df_sleep['Occupation'].unique().tolist())
+    model = model_bundle['model']
+    encoders = model_bundle['encoders']
+    with st.form("prediction_form"):
+        p1, p2, p3 = st.columns(3)
+        gender = p1.selectbox("เพศ", ['Male', 'Female'])
+        age = p2.number_input("อายุ (ปี)", 18, 80, 28)
+        occupation = p3.selectbox("อาชีพ", df_sleep['Occupation'].unique().tolist())
 
-            sleep_dur = p1.slider("ชั่วโมงการนอนเฉลี่ย / คืน", 4.0, 10.0, 6.5, 0.1)
-            activity = p2.slider("กิจกรรมทางกาย (นาที / วัน)", 10, 120, 45)
-            stress = p3.slider("ระดับความเครียด (1 = น้อยสุด, 10 = มากสุด)", 1, 10, 6)
+        sleep_dur = p1.slider("ชั่วโมงการนอนเฉลี่ย / คืน", 4.0, 10.0, 6.5, 0.1)
+        activity = p2.slider("กิจกรรมทางกาย (นาที / วัน)", 10, 120, 45)
+        stress = p3.slider("ระดับความเครียด (1 = น้อยสุด, 10 = มากสุด)", 1, 10, 6)
 
-            bmi = p1.selectbox("BMI Category", ['Normal', 'Overweight', 'Obese'])
-            systolic = p2.number_input("ความดันตัวบน (Systolic)", 90, 180, 120)
-            diastolic = p3.number_input("ความดันตัวล่าง (Diastolic)", 60, 120, 80)
+        bmi = p1.selectbox("BMI Category", ['Normal', 'Overweight', 'Obese'])
+        systolic = p2.number_input("ความดันตัวบน (Systolic)", 90, 180, 120)
+        diastolic = p3.number_input("ความดันตัวล่าง (Diastolic)", 60, 120, 80)
 
-            hr = p1.number_input("อัตราการเต้นหัวใจ (bpm)", 50, 120, 72)
-            steps = p2.number_input("จำนวนก้าวเดิน / วัน", 1000, 20000, 6000)
+        hr = p1.number_input("อัตราการเต้นหัวใจ (bpm)", 50, 120, 72)
+        steps = p2.number_input("จำนวนก้าวเดิน / วัน", 1000, 20000, 6000)
 
-            submitted = st.form_submit_button("🔮 พยากรณ์คุณภาพการนอน")
+        submitted = st.form_submit_button("🔮 พยากรณ์คุณภาพการนอน")
 
-        if submitted:
-            input_data = pd.DataFrame([{
-                'Gender': encoders['Gender'].transform([gender])[0],
-                'Age': age,
-                'Occupation': encoders['Occupation'].transform([occupation])[0],
-                'Sleep Duration': sleep_dur,
-                'Physical Activity Level': activity,
-                'Stress Level': stress,
-                'BMI Category': encoders['BMI Category'].transform([bmi])[0],
-                'Systolic': systolic,
-                'Diastolic': diastolic,
-                'Heart Rate': hr,
-                'Daily Steps': steps
-            }])
-            pred = model.predict(input_data)[0]
-            probs = model.predict_proba(input_data)[0]
-            prob_df = pd.DataFrame({'ระดับคุณภาพการนอน': model.classes_, 'ความน่าจะเป็น (%)': probs * 100})
+    if submitted:
+        input_data = pd.DataFrame([{
+            'Gender': encoders['Gender'].transform([gender])[0],
+            'Age': age,
+            'Occupation': encoders['Occupation'].transform([occupation])[0],
+            'Sleep Duration': sleep_dur,
+            'Physical Activity Level': activity,
+            'Stress Level': stress,
+            'BMI Category': encoders['BMI Category'].transform([bmi])[0],
+            'Systolic': systolic,
+            'Diastolic': diastolic,
+            'Heart Rate': hr,
+            'Daily Steps': steps
+        }])
+        pred = model.predict(input_data)[0]
+        probs = model.predict_proba(input_data)[0]
+        prob_df = pd.DataFrame({'ระดับคุณภาพการนอน': model.classes_, 'ความน่าจะเป็น (%)': probs * 100})
 
-            if pred == 'Excellent (9)':
-                st.success(f"ผลการพยากรณ์: **{pred}** — คุณภาพการนอนของคุณอยู่ในเกณฑ์ดีเยี่ยม! 🌟")
-            elif pred == 'Good (7-8)':
-                st.info(f"ผลการพยากรณ์: **{pred}** — คุณภาพการนอนอยู่ในเกณฑ์ดี")
-            else:
-                st.error(f"ผลการพยากรณ์: **{pred}** — คุณภาพการนอนอยู่ในเกณฑ์ต่ำ ควรปรับลดความเครียดและเพิ่มชั่วโมงการนอน")
+        if pred == 'Excellent (9)':
+            st.success(f"ผลการพยากรณ์: **{pred}** — คุณภาพการนอนของคุณอยู่ในเกณฑ์ดีเยี่ยม! 🌟")
+        elif pred == 'Good (7-8)':
+            st.info(f"ผลการพยากรณ์: **{pred}** — คุณภาพการนอนอยู่ในเกณฑ์ดี")
+        else:
+            st.error(f"ผลการพยากรณ์: **{pred}** — คุณภาพการนอนอยู่ในเกณฑ์ต่ำ ควรปรับลดความเครียดและเพิ่มชั่วโมงการนอน")
 
-            fig_prob = px.bar(prob_df, x='ระดับคุณภาพการนอน', y='ความน่าจะเป็น (%)', color='ระดับคุณภาพการนอน',
-                              title='ความน่าจะเป็นของแต่ละระดับคุณภาพการนอน')
-            st.plotly_chart(fig_prob, use_container_width=True)
+        fig_prob = px.bar(prob_df, x='ระดับคุณภาพการนอน', y='ความน่าจะเป็น (%)', color='ระดับคุณภาพการนอน',
+                          title='ความน่าจะเป็นของแต่ละระดับคุณภาพการนอน')
+        st.plotly_chart(fig_prob, use_container_width=True)
 
 with tab4:
     st.subheader("ตารางข้อมูลหลังการกรอง (Filtered Data)")
